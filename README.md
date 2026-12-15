@@ -121,7 +121,7 @@ for (each file) {
     content_length += boundary_line_size;
     content_length += content_disposition_line_size;
     content_length += content_type_line_size;
-    content_length += file_buffers[i].size();  // actual file data
+    content_length += file.data.size();        // actual file data
     content_length += 2;                       // trailing \r\n
 }
 content_length += final_boundary_size;
@@ -204,7 +204,7 @@ To receive files on another device, either:
 - Run the same binary on that device, or
 - Download the Python receiver script from `http://sender-ip:8080/receiver` and run `python3 receiver.py`
 
-Files are saved to `~/Downloads/wifi_transfer/`.
+Files are saved to `~/Downloads/wifi_transfer/` with their original names, without directory paths. If `photo.jpg` already exists, the receiver saves `photo (1).jpg` instead of overwriting it.
 
 ## Requirements
 

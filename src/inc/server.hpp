@@ -13,13 +13,13 @@
 #include<sstream>
 #include<vector>
 #include<string>
+#include<string_view>
 #include<thread>
 #include<mutex>
 #include<cstdlib>
 #include<arpa/inet.h>
 
 #define TCP_PORT 8080
-#define CONTENT_TYPE_STRING "Content-Type: "
 #define CONTENT_LENGTH_STRING "Content-Length: "
 #define WEBKIT_BOUNDARY_STRING "------WebKitFormBoundary"
 #define HTTP_OK "HTTP/1.1 200 OK\r\n"
@@ -31,21 +31,22 @@ enum class ParsingState {
 	DONE
 };
 
+struct UploadFile {
+	std::string name;
+	std::vector<char> data;
+};
+
 struct ParsingContext {
 	ParsingState state = ParsingState::MULTIPART_HEADER;
-	int file_count = 0;
-	int idx_of_extensions = 0;
-
 	std::string bytes_stash;
 	std::string wbkit_bound;
-	std::vector<std::string> file_extensions;
-	std::vector<std::vector<char>> file_buffers;
+	std::vector<UploadFile> files;
 };
 
 
 
 std::string find_boundary(const std::string &buffer);
-std::string get_file_extensions(const std::string &buffer);
+std::string upload_filename(std::string_view headers);
 std::string save_to_dir();
 
 class TCPService {

@@ -1,5 +1,29 @@
 #include "inc/receiver.hpp"
 #include "inc/server.hpp"
+#include <cerrno>
+#include <cstdio>
+
+namespace {
+	bool save_upload(const std::string& dir, const std::string& name, std::string_view data){
+		const std::filesystem::path path(name);
+		std::string target = dir + name;
+		for (size_t n = 1; ; ++n){
+			// Exclusive creation also prevents following an existing symlink.
+			FILE* out = std::fopen(target.c_str(), "wbx");
+			if (out){
+				bool written = std::fwrite(data.data(), 1, data.size(), out) == data.size();
+				if (std::fclose(out) != 0 || !written){
+					std::remove(target.c_str());
+					return false;
+				}
+				std::cout << "[RECV OK] Saved " << target << " (" << data.size() << " bytes)" << std::endl;
+				return true;
+			}
+			if (errno != EEXIST) return false;
+			target = dir + path.stem().string() + " (" + std::to_string(n) + ")" + path.extension().string();
+		}
+	}
+}
 
 ReceiverService::~ReceiverService(){
 	stop();
@@ -100,7 +124,9 @@ void ReceiverService::handle_client(int peer_fd){
 	}
 	body_start += 4;
 
-	std::string body = data.substr(body_start);
+	std::string_view body(data);
+	body.remove_prefix(body_start);
+	const std::string delimiter = "\r\n" + boundary;
 	std::string dir = save_dir();
 	std::filesystem::create_directories(dir);
 
@@ -123,32 +149,18 @@ void ReceiverService::handle_client(int peer_fd){
 		size_t header_end = body.find("\r\n\r\n", part_start);
 		if (header_end == std::string::npos) break;
 
-		std::string part_header = body.substr(part_start, header_end - part_start);
-		header_end += 4; // skip \r\n\r\n
-
-		// Extract filename extension
-		std::string ext = get_file_extensions(part_header);
-		if (ext.empty()) ext = ".bin";
-
-		// Find the next boundary to determine data end
-		size_t data_end = body.find(boundary, header_end);
-		if (data_end == std::string::npos) break;
-
-		// data_end - 2 to exclude the \r\n before boundary
-		size_t file_data_end = data_end - 2;
-		size_t file_size = file_data_end - header_end;
-
-		// Save file
+		auto name = upload_filename(body.substr(part_start, header_end - part_start));
+		header_end += 4;
+		size_t data_end = body.find(delimiter, header_end);
+		if (data_end == std::string_view::npos) break;
+		if (!save_upload(dir, name, body.substr(header_end, data_end - header_end))){
+			const std::string error = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+			send(peer_fd, error.data(), error.size(), 0);
+			close(peer_fd);
+			return;
+		}
 		file_count++;
-		std::string filename = dir + "received_" + std::to_string(file_count) + ext;
-		std::ofstream out(filename, std::ios::binary);
-		out.write(body.data() + header_end, file_size);
-		out.close();
-
-		std::cout << "[RECV OK] Saved " << filename
-			<< " (" << file_size << " bytes)" << std::endl;
-
-		pos = data_end;
+		pos = data_end + 2;
 	}
 
 	std::cout << "[RECV OK] Received " << file_count << " files via HTTP POST" << std::endl;

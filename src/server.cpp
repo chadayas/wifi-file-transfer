@@ -157,80 +157,6 @@ namespace {
 
 	const std::string FRONTEND_DIR = "frontend/";
 
-	const char* RECEIVER_SCRIPT = R"PY(#!/usr/bin/env python3
-import http.server
-import os
-import re
-
-PORT = 9090
-SAVE_DIR = os.path.expanduser("~/Downloads/wifi_transfer")
-
-class UploadHandler(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        if self.path != "/upload":
-            self.send_response(404)
-            self.end_headers()
-            return
-
-        content_length = int(self.headers.get("Content-Length", 0))
-        content_type = self.headers.get("Content-Type", "")
-
-        boundary = None
-        for part in content_type.split(";"):
-            part = part.strip()
-            if part.startswith("boundary="):
-                boundary = part[9:]
-                break
-
-        if not boundary:
-            self.send_response(400)
-            self.end_headers()
-            return
-
-        body = self.rfile.read(content_length)
-
-        os.makedirs(SAVE_DIR, exist_ok=True)
-
-        delimiter = ("--" + boundary).encode()
-        parts = body.split(delimiter)
-        count = 0
-
-        for part in parts:
-            if part in (b"", b"--\r\n", b"\r\n"):
-                continue
-
-            header_end = part.find(b"\r\n\r\n")
-            if header_end == -1:
-                continue
-
-            headers = part[:header_end].decode(errors="replace")
-            data = part[header_end + 4:]
-
-            if data.endswith(b"\r\n"):
-                data = data[:-2]
-
-            match = re.search(r'filename="([^"]+)"', headers)
-            if not match:
-                continue
-
-            filename = os.path.basename(match.group(1))
-            count += 1
-            path = os.path.join(SAVE_DIR, filename)
-            with open(path, "wb") as f:
-                f.write(data)
-            print(f"Saved: {path} ({len(data)} bytes)")
-
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        resp = f'{{"status":"ok","files":{count}}}'
-        self.send_header("Content-Length", str(len(resp)))
-        self.end_headers()
-        self.wfile.write(resp.encode())
-
-print(f"Receiver listening on port {PORT}")
-print(f"Files will be saved to {SAVE_DIR}")
-http.server.HTTPServer(("0.0.0.0", PORT), UploadHandler).serve_forever()
-)PY";
 }
 
 std::string save_to_dir(){
@@ -262,17 +188,23 @@ std::string find_boundary(const std::string &buf){
 	return boundary;
 }
 
-std::string get_file_extensions(const std::string &buffer){
-	std::string ret;
-	std::string fn = "filename=";
-	auto pos = buffer.find(fn);
-	if (pos == std::string::npos) return "";
-	auto new_pos = buffer.find('.', pos);
-	if (new_pos == std::string::npos) return "";
-	for (size_t i = 0; buffer[new_pos + i] != '"'; i++){
-		ret.push_back(buffer[new_pos + i]);
+std::string upload_filename(std::string_view headers){
+	constexpr std::string_view key = "filename=\"";
+	auto start = headers.find(key);
+	if (start == std::string_view::npos) return "unnamed.bin";
+	start += key.size();
+	auto end = headers.find_first_of("\"\r\n", start);
+	if (end == std::string_view::npos || headers[end] != '"') return "unnamed.bin";
+
+	auto name = headers.substr(start, end - start);
+	auto slash = name.find_last_of("/\\");
+	if (slash != std::string_view::npos) name.remove_prefix(slash + 1);
+	if (name.empty() || name == "." || name == ".." || name.size() > 255)
+		return "unnamed.bin";
+	for (unsigned char c : name){
+		if (c < 32 || c == 127) return "unnamed.bin";
 	}
-	return ret;
+	return std::string(name);
 }
 
 
@@ -318,7 +250,7 @@ std::string TCPService::write_response(ParsingContext &ctx){
 	std::string placeholder = "{{FILE_COUNT}}";
 	auto pos = body.find(placeholder);
 	if (pos != std::string::npos)
-		body.replace(pos, placeholder.size(), std::to_string(ctx.file_count));
+		body.replace(pos, placeholder.size(), std::to_string(ctx.files.size()));
 
 	std::string response;
 	response += HTTP_OK;
@@ -336,26 +268,18 @@ void TCPService::send_to_client(const std::string &r, int client_fd){
 }
 
 void TCPService::parse_header(ParsingContext &ctx){
-	auto idx = ctx.bytes_stash.find(CONTENT_TYPE_STRING);
-	auto pos = ctx.bytes_stash.find(CTRL_CHARACTERS, idx);
-	
-	ctx.file_extensions.push_back(get_file_extensions(ctx.bytes_stash));
+	auto pos = ctx.bytes_stash.find(CTRL_CHARACTERS);
+	ctx.files.push_back({upload_filename(std::string_view(ctx.bytes_stash).substr(0, pos)), {}});
 	ctx.bytes_stash.erase(0, pos + 4);
-	ctx.file_count++;
-
-	std::cout << std::string(30, '-') << "\n";
-	std::cout << "[State::M_H] We are on file " << ctx.file_count << "\n";
-
-	ctx.file_buffers.emplace_back();
 
 	ctx.state = ParsingState::FILE_DATA;
 }
 
 void TCPService::parse_file_data(ParsingContext &ctx){
 	auto pos = ctx.bytes_stash.find(ctx.wbkit_bound);
-	auto& buf = ctx.file_buffers.back();
+	auto& buf = ctx.files.back().data;
 	if (pos != std::string::npos){
-		std::cout << "[State::FILE_DATA] We are on file " << ctx.file_count << "\n";
+		if (ctx.bytes_stash.size() < pos + ctx.wbkit_bound.size() + 2) return;
 
 		buf.insert(buf.end(), ctx.bytes_stash.data(), ctx.bytes_stash.data() + pos);
 		ctx.bytes_stash.erase(0, pos + ctx.wbkit_bound.size());
@@ -363,7 +287,6 @@ void TCPService::parse_file_data(ParsingContext &ctx){
 		if (ctx.bytes_stash.substr(0, 2) == "--"){
 			ctx.state = ParsingState::DONE;
 		} else {
-			ctx.idx_of_extensions++;
 			ctx.state = ParsingState::MULTIPART_HEADER;
 		}
 	} else {
@@ -379,7 +302,6 @@ void TCPService::parse_file_data(ParsingContext &ctx){
 void TCPService::forward_to_device(const std::string& device_name, ParsingContext &ctx){
 	std::lock_guard<std::mutex> lock(shared.mtx);
 	auto it = shared.devices.find(device_name);
-	std::string term_string = "\r\n";
 	if (it == shared.devices.end()){
 		std::cout << "[ERROR] Device not found: " << device_name << std::endl;
 		return;
@@ -407,18 +329,14 @@ void TCPService::forward_to_device(const std::string& device_name, ParsingContex
 
 	std::string boundary = generate_boundary();
 
-	size_t content_length = 0;
-	for (size_t i = 0; i < ctx.file_buffers.size(); i++){
-		std::string ext = (i < ctx.file_extensions.size()) ? ctx.file_extensions[i] : ".bin";
-		std::string filename = "file_" + std::to_string(i + 1) + ext;
-
-		content_length += 2 + boundary.size() + 2; // --boundary\r\n
-		content_length += 57 + filename.size() + 1 + 2; // Content-Disposition line + closing " + \r\n
-		content_length += 38 + 2; // Content-Type: application/octet-stream\r\n + \r\n
-		content_length += ctx.file_buffers[i].size();
-		content_length += 2; // \r\n
+	const std::string prefix = "--" + boundary +
+		"\r\nContent-Disposition: form-data; name=\"file[]\"; filename=\"";
+	constexpr std::string_view suffix = "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+	const std::string final_bound = "--" + boundary + "--\r\n";
+	size_t content_length = final_bound.size();
+	for (const auto& file : ctx.files){
+		content_length += prefix.size() + file.name.size() + suffix.size() + file.data.size() + 2;
 	}
-	content_length += 2 + boundary.size() + 4; // --boundary--\r\n
 
 	// Send HTTP headers
 	std::string request;
@@ -436,21 +354,13 @@ void TCPService::forward_to_device(const std::string& device_name, ParsingContex
 		return;
 	}
 
-	// send each file part: header then data directly from buffer
-	for (size_t i = 0; i < ctx.file_buffers.size(); i++){
-		std::string ext = (i < ctx.file_extensions.size()) ? ctx.file_extensions[i] : ".bin";
-		std::string filename = "file_" + std::to_string(i + 1) + ext;
-
-		std::string part_header;
-		part_header += "--" + boundary + "\r\n";
-		part_header += "Content-Disposition: form-data; name=\"file[]\"; filename=\"" + filename + "\"\r\n";
-		part_header += "Content-Type: application/octet-stream\r\n";
-		part_header += "\r\n";
+	for (const auto& file : ctx.files){
+		std::string part_header = prefix + file.name;
+		part_header += suffix;
 		send(sock, part_header.data(), part_header.size(), 0);
-		send(sock, ctx.file_buffers[i].data(), ctx.file_buffers[i].size(), 0);
+		send(sock, file.data.data(), file.data.size(), 0);
 		send(sock, "\r\n", 2, 0);
 	}
-	std::string final_bound = "--" + boundary + "--\r\n";
 	send(sock, final_bound.data(), final_bound.size(), 0);	
 
 	// read response
@@ -459,17 +369,12 @@ void TCPService::forward_to_device(const std::string& device_name, ParsingContex
 	std::cout << "[OK] Receiver response: " << response.substr(0, response.find("\r\n")) << std::endl;
 
 	close(sock);
-	std::cout << "[OK] Forwarding complete (" << ctx.file_buffers.size() << " files via HTTP POST)" 
+	std::cout << "[OK] Forwarding complete (" << ctx.files.size() << " files via HTTP POST)"
 		<< std::endl;
 }
 
 void TCPService::run_state_machine(int client_fd, std::string &buffer, ParsingContext &ctx){
 	while (ctx.state != ParsingState::DONE){
-		int bytes_amt = recv(client_fd, &buffer[0], buffer.size(), 0);
-		if (bytes_amt <= 0) break;
-
-		ctx.bytes_stash.append(buffer, 0, bytes_amt);
-
 		bool run = true;
 		while (run){
 			switch (ctx.state){
@@ -493,11 +398,15 @@ void TCPService::run_state_machine(int client_fd, std::string &buffer, ParsingCo
 					break;
 			}
 		}
+		if (ctx.state == ParsingState::DONE) return;
+		int bytes_amt = recv(client_fd, buffer.data(), buffer.size(), 0);
+		if (bytes_amt <= 0) return;
+		ctx.bytes_stash.append(buffer, 0, bytes_amt);
 	}
 }
 
 void TCPService::serve_receiver_script(int client_fd){
-	std::string script(RECEIVER_SCRIPT);
+	std::string script = read_file("py/receiver.py");
 	std::string response;
 	response += HTTP_OK;
 	response += "Content-Type: text/x-python\r\n";
@@ -580,39 +489,33 @@ void TCPService::start(){
 			ctx.bytes_stash.append(request);
 			ctx.wbkit_bound = find_boundary(ctx.bytes_stash);
 
-			// Keep reading until we have the device field
-			while (ctx.bytes_stash.find("name=\"device\"") == std::string::npos){
-				int more = recv(client_fd, &buffer[0], buffer.size(), 0);
-				if (more <= 0) break;
-				ctx.bytes_stash.append(buffer, 0, more);
-			}
-
-			std::cout << "[OK] Boundary: " << ctx.wbkit_bound << std::endl;
-			auto device_key = ctx.bytes_stash.find("name=\"device\"");
-			if (device_key != std::string::npos){
-				auto val_start = ctx.bytes_stash.find(CTRL_CHARACTERS, device_key);
-				if (val_start != std::string::npos){
-					val_start += 4;
-					auto val_end = ctx.bytes_stash.find(ctx.wbkit_bound, val_start);
-					if (val_end != std::string::npos){
-						selected_device = ctx.bytes_stash.substr(val_start, val_end - 
-						val_start);
-						while (!selected_device.empty() &&
-						       (selected_device.back() == '\r' || selected_device.back() 
-							== '\n'))
-							selected_device.pop_back();
-						std::cout << "[OK] Selected device: " << selected_device 
-						<< std::endl;
-						ctx.bytes_stash.erase(0, val_end + ctx.wbkit_bound.size());
+			// The form sends the destination first. Keep the following file headers intact.
+			ctx.wbkit_bound.insert(0, "\r\n");
+			while (true){
+				auto key = ctx.bytes_stash.find("name=\"device\"");
+				auto start = ctx.bytes_stash.find(CTRL_CHARACTERS, key);
+				if (start != std::string::npos){
+					start += 4;
+					auto end = ctx.bytes_stash.find(ctx.wbkit_bound, start);
+					if (end != std::string::npos){
+						selected_device = ctx.bytes_stash.substr(start, end - start);
+						ctx.bytes_stash.erase(0, end + ctx.wbkit_bound.size());
+						break;
 					}
 				}
+				int more = recv(client_fd, buffer.data(), buffer.size(), 0);
+				if (more <= 0){
+					close(client_fd);
+					return;
+				}
+				ctx.bytes_stash.append(buffer, 0, more);
 			}
 
 			run_state_machine(client_fd, buffer, ctx);
 
 			if (ctx.state == ParsingState::DONE){
 				send_to_client(write_response(ctx), client_fd);
-				std::cout << "[OK] Upload complete - " << ctx.file_count << " files" << std::endl;
+				std::cout << "[OK] Upload complete - " << ctx.files.size() << " files" << std::endl;
 
 				if (!selected_device.empty()){
 					forward_to_device(selected_device, ctx);

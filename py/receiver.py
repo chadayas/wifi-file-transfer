@@ -54,11 +54,21 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             if not match:
                 continue
 
-            filename = os.path.basename(match.group(1))
-            count += 1
+            filename = os.path.basename(match.group(1).replace("\\", "/"))
+            if filename in ("", ".", "..") or any(ord(c) < 32 or ord(c) == 127 for c in filename):
+                filename = "unnamed.bin"
+            stem, ext = os.path.splitext(filename)
             path = os.path.join(SAVE_DIR, filename)
-            with open(path, "wb") as f:
-                f.write(data)
+            number = 1
+            while True:
+                try:
+                    with open(path, "xb") as f:
+                        f.write(data)
+                    break
+                except FileExistsError:
+                    path = os.path.join(SAVE_DIR, f"{stem} ({number}){ext}")
+                    number += 1
+            count += 1
             print(f"Saved: {path} ({len(data)} bytes)")
 
         self.send_response(200)
