@@ -5,10 +5,42 @@
 #include <sstream>
 #include <random>
 #include <netdb.h>
-
-
+#include <cerrno>
+#include <spawn.h>
+#include <sys/wait.h>
 
 namespace {
+	void print_transfer_url(){
+		const auto ip = get_ip();
+		if (ip.empty()){
+			std::cout << "No LAN IPv4 address found. Open http://localhost:" << TCP_PORT << std::endl;
+			return;
+		}
+
+		std::string url = "http://" + ip + ":" + std::to_string(TCP_PORT);
+		std::cout << "\n" << url << std::endl;
+		if (!isatty(STDOUT_FILENO)) return;
+
+		char program[] = "qrencode";
+		char type[] = "--type=ANSIUTF8";
+		char* args[] = {program, type, url.data(), nullptr};
+		pid_t pid;
+		int error = posix_spawnp(&pid, program, nullptr, nullptr, args, environ);
+		if (error == ENOENT){
+			std::cout << "Install qrencode to show a QR code in this terminal.\n";
+			return;
+		}
+		if (!error){
+			int status;
+			pid_t result;
+			do {
+				result = waitpid(pid, &status, 0);
+			} while (result < 0 && errno == EINTR);
+			if (result == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0) return;
+		}
+		std::cerr << "Could not display QR code. Use the URL above.\n";
+	}
+
 	sockaddr_in make_server(){
 		sockaddr_in a{};
 		a.sin_family = AF_INET;
@@ -630,7 +662,7 @@ void TCPService::stop(){
 }
 
 int main(){
-	std::cout << "\n  http://" << get_ip() << ":" << TCP_PORT << "\n" << std::endl;
+	print_transfer_url();
 
 	SharedState shared;
 	TCPService tcp(shared);
