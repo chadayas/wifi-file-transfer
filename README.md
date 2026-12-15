@@ -191,6 +191,9 @@ wifi_transfer/
 ## Build & Run
 
 ```bash
+# Optional: show a QR code in the terminal (Ubuntu/Debian)
+sudo apt install qrencode
+
 # Build
 make server
 
@@ -198,7 +201,9 @@ make server
 ./build/s
 ```
 
-Then open `http://localhost:8080` in a browser. Select a destination device, pick files, and hit Send.
+On the same Wi-Fi, scan the terminal QR code with your phone's camera or open the printed URL. On the laptop, open `http://localhost:8080`. Select a destination device, pick files, and hit Send.
+
+The QR code is generated locally and contains only the address, not a pairing key. Use a trusted network. If `qrencode` is missing or output is redirected, the server still prints the URL.
 
 To receive files on another device, either:
 - Run the same binary on that device, or
