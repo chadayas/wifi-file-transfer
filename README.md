@@ -183,6 +183,7 @@ wifi_transfer/
 │   ├── success.html               Result page ({{FILE_COUNT}} template)
 │   └── styles.css                 Dark mode styling
 ├── py/
+│   ├── dashboard.py               Optional GTK4 desktop dashboard
 │   └── receiver.py                Standalone Python receiver script
 ├── tests/                         Test files
 └── Makefile
@@ -210,6 +211,21 @@ To receive files on another device, either:
 - Download the Python receiver script from `http://sender-ip:8080/receiver` and run `python3 receiver.py`
 
 Files are saved to `~/Downloads/wifi_transfer/` with their original names, without directory paths. If `photo.jpg` already exists, the receiver saves `photo (1).jpg` instead of overwriting it.
+
+### Desktop dashboard
+
+From the project root, run the dashboard **instead of** the terminal server:
+
+```bash
+# Ubuntu/Debian
+sudo apt install python3-gi gir1.2-gtk-4.0 qrencode
+make server
+./build/s --gui
+```
+
+Scan the code or copy the URL to open the transfer page. Live activity shows page visits, uploads, delivery results and saved files. A visit is not a persistent connection. **Open downloads folder** opens the receiver's directory in your file manager. Closing the window stops the server, so let transfers finish first.
+
+The terminal mode (`./build/s`) does not need GTK or Python.
 
 ## Requirements
 
