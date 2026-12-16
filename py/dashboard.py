@@ -1,0 +1,151 @@
+"""Local GTK4 dashboard for the C++ transfer server."""
+
+import os
+from pathlib import Path
+import sys
+import time
+from urllib.parse import urlsplit
+
+try:
+    import gi
+    gi.require_version('Gtk', '4.0')
+    gi.require_version('Gdk', '4.0')
+    from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+except (ImportError, ValueError):
+    sys.exit('The dashboard requires GTK4. Install python3-gi and gir1.2-gtk-4.0.')
+
+
+STYLE = b'''
+window, headerbar { background: #20232b; color: #f4f6fb; }
+headerbar { box-shadow: none; border: none; }
+headerbar button { color: #f4f6fb; }
+headerbar button:hover { background: #4a5669; }
+.dashboard { padding: 10px 24px 24px; }
+.heading { font-size: 21px; font-weight: bold; }
+.card { background: #2a2e38; border: 1px solid #3b404e; border-radius: 16px; padding: 20px; }
+.title { font-size: 16px; font-weight: bold; }
+.muted { color: #b8bfce; }
+.address { font-family: monospace; color: #f4f6fb; }
+.status { padding: 6px 12px; border-radius: 20px; background: #393f4b; }
+.online { background: #193f39; color: #82ebc5; }
+.problem { color: #ffb1a8; }
+.event { padding: 12px 0; border-bottom: 1px solid #404552; }
+.event image { color: #82ebc5; }
+.event.problem image { color: #ffb1a8; }
+'''
+
+
+def label(text, *classes):
+    return Gtk.Label(label=text, css_classes=classes, xalign=0)
+
+
+class Dashboard(Gtk.ApplicationWindow):
+    def __init__(self, app, binary, folder):
+        super().__init__(application=app, title='WiFi Transfer', default_width=800, default_height=510)
+        self.folder = folder
+        self.server = None
+        self.set_titlebar(Gtk.HeaderBar(title_widget=Gtk.Label()))
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20, css_classes=['dashboard'])
+        self.set_child(root)
+        header = Gtk.Box(spacing=12)
+        header.append(Gtk.Image(icon_name='network-wireless-symbolic', pixel_size=24))
+        title = label('WiFi Transfer', 'heading')
+        title.set_hexpand(True)
+        header.append(title)
+        self.status = label('Starting…', 'status')
+        header.append(self.status)
+        root.append(header)
+
+        cards = Gtk.Box(spacing=16, vexpand=True)
+        root.append(cards)
+        connect = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, hexpand=False, css_classes=['card'])
+        cards.append(connect)
+        address = Gtk.Box(spacing=8)
+        self.url = label('', 'address')
+        self.url.set_selectable(True)
+        self.url.set_hexpand(True)
+        address.append(self.url)
+        connect.append(address)
+
+        activity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True, css_classes=['card'])
+        cards.append(activity)
+        activity.append(label('Live activity', 'title'))
+        self.log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.rows = self.log.observe_children()
+        activity.append(Gtk.ScrolledWindow(child=self.log, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+
+        # A dedicated pipe keeps protocol messages separate from terminal diagnostics.
+        read_fd, write_fd = os.pipe()
+        self.events = Gio.DataInputStream.new(Gio.UnixInputStream.new(read_fd, True))
+        launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_SILENCE)
+        launcher.take_fd(write_fd, 3)
+        try:
+            self.server = launcher.spawnv([binary, '--dashboard-child'])
+        except GLib.Error as exc:
+            self.stopped(exc.message)
+            return
+        self.connect('close-request', self.close_server)
+        self.events.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_event)
+
+    def close_server(self, *_):
+        if self.server:
+            self.server.force_exit()
+            self.server.wait(None)
+            self.server = None
+        return False
+
+    def stopped(self, reason):
+        self.close_server()
+        self.status.set_text('Server stopped')
+        self.status.set_css_classes(['status', 'problem'])
+        self.url.set_text('')
+        self.add_event('error', reason)
+
+    def on_event(self, stream, result):
+        line, _ = stream.read_line_finish(result)
+        if not self.server:
+            return
+        if not line:
+            self.stopped('Server process ended')
+            return
+        kind, message = line.decode(errors='replace').split('\t', 1)
+        if kind == 'failed':
+            self.stopped(message)
+            return
+        if kind == 'ready':
+            self.status.set_text('●  Server running')
+            self.status.set_css_classes(['status', 'online'])
+            self.url.set_text(message)
+            self.add_event(kind, f'Web server listening on port {urlsplit(message).port}')
+        else:
+            self.add_event(kind, message)
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_event)
+
+    def add_event(self, kind, text):
+        icons = {'visit': 'web-browser-symbolic', 'saved': 'folder-download-symbolic',
+                 'upload': 'go-up-symbolic', 'sent': 'mail-send-symbolic', 'error': 'dialog-warning-symbolic'}
+        row = Gtk.Box(spacing=10, css_classes=['event'])
+        if kind == 'error':
+            row.add_css_class('problem')
+        row.append(Gtk.Image(icon_name=icons.get(kind, 'network-server-symbolic')))
+        message = label(text)
+        message.set_wrap(True)
+        message.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        message.set_hexpand(True)
+        row.append(message)
+        row.append(label(time.strftime('%H:%M:%S'), 'muted'))
+        self.log.prepend(row)
+        if self.rows.get_n_items() > 100:
+            self.log.remove(self.log.get_last_child())
+
+def activate(app):
+    css = Gtk.CssProvider()
+    css.load_from_data(STYLE)
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    Dashboard(app, sys.argv[1], Path(sys.argv[2]).resolve()).present()
+
+
+if __name__ == '__main__':
+    app = Gtk.Application(application_id='local.wifitransfer.Dashboard', flags=Gio.ApplicationFlags.NON_UNIQUE)
+    app.connect('activate', activate)
+    sys.exit(app.run(sys.argv[:1]))

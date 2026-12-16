@@ -589,10 +589,27 @@ void TCPService::stop(){
 	if (socket_fd >= 0) close(socket_fd);
 }
 
-int main(){
-	print_transfer_url();
+int main(int argc, char** argv){
+	if (argc == 2 && std::string_view(argv[1]) == "--gui"){
+		auto binary = std::filesystem::read_symlink("/proc/self/exe");
+		auto script = binary.parent_path().parent_path() / "py/dashboard.py";
+		constexpr auto python = "/usr/bin/python3";
+		execl(python, python, script.c_str(), binary.c_str(), save_to_dir().c_str(), nullptr);
+		std::perror("Cannot start dashboard with /usr/bin/python3");
+		return 1;
+	}
 
 	SharedState shared;
+	if (argc == 2 && std::string_view(argv[1]) == "--dashboard-child"){
+		// Do not leave listeners behind if the desktop process is killed.
+		if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() == 1) return 1;
+		shared.dashboard = true;
+	} else if (argc == 1){
+		print_transfer_url();
+	} else {
+		std::cerr << "Usage: " << argv[0] << " [--gui]\n";
+		return 1;
+	}
 	TCPService tcp(shared);
 	MDNSService mdns(shared);
 	ReceiverService receiver(shared);
