@@ -590,7 +590,7 @@ void TCPService::stop(){
 }
 
 int main(int argc, char** argv){
-	if (argc == 2 && std::string_view(argv[1]) == "--gui"){
+	if (argc == 1){
 		auto binary = std::filesystem::read_symlink("/proc/self/exe");
 		auto script = binary.parent_path().parent_path() / "py/dashboard.py";
 		constexpr auto python = "/usr/bin/python3";
@@ -600,14 +600,15 @@ int main(int argc, char** argv){
 	}
 
 	SharedState shared;
-	if (argc == 2 && std::string_view(argv[1]) == "--dashboard-child"){
+	const std::string_view mode = argc == 2 ? argv[1] : "";
+	if (mode == "--dashboard-child"){
 		// Do not leave listeners behind if the desktop process is killed.
 		if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() == 1) return 1;
 		shared.dashboard = true;
-	} else if (argc == 1){
+	} else if (mode == "--headless" || mode == "--hl"){
 		print_transfer_url();
 	} else {
-		std::cerr << "Usage: " << argv[0] << " [--gui]\n";
+		std::cerr << "Usage: " << argv[0] << " [--headless | --hl]\n";
 		return 1;
 	}
 	TCPService tcp(shared);
