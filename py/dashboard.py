@@ -33,6 +33,9 @@ headerbar button:hover { background: #4a5669; }
 .event { padding: 12px 0; border-bottom: 1px solid #404552; }
 .event image { color: #82ebc5; }
 .event.problem image { color: #ffb1a8; }
+button.folder, button.copy { background: #3b4353; color: #f4f6fb; border: none; box-shadow: none; border-radius: 9px; }
+button.folder { padding: 9px 16px; }
+button.folder:hover, button.copy:hover { background: #4a5669; }
 '''
 
 
@@ -71,6 +74,10 @@ class Dashboard(Gtk.ApplicationWindow):
         self.url.set_selectable(True)
         self.url.set_hexpand(True)
         address.append(self.url)
+        self.copy = Gtk.Button(icon_name='edit-copy-symbolic', tooltip_text='Copy URL',
+                               sensitive=False, css_classes=['copy'])
+        self.copy.connect('clicked', lambda _: self.get_clipboard().set(self.url.get_text()))
+        address.append(self.copy)
         connect.append(address)
 
         activity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True, css_classes=['card'])
@@ -79,6 +86,9 @@ class Dashboard(Gtk.ApplicationWindow):
         self.log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.rows = self.log.observe_children()
         activity.append(Gtk.ScrolledWindow(child=self.log, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        open_folder = Gtk.Button(label='Open downloads folder', css_classes=['folder'])
+        open_folder.connect('clicked', self.open_folder)
+        activity.append(open_folder)
 
         # A dedicated pipe keeps protocol messages separate from terminal diagnostics.
         read_fd, write_fd = os.pipe()
@@ -104,6 +114,7 @@ class Dashboard(Gtk.ApplicationWindow):
         self.close_server()
         self.status.set_text('Server stopped')
         self.status.set_css_classes(['status', 'problem'])
+        self.copy.set_sensitive(False)
         self.url.set_text('')
         if self.qr.get_first_child():
             self.qr.remove(self.qr.get_first_child())
@@ -125,6 +136,7 @@ class Dashboard(Gtk.ApplicationWindow):
             self.status.set_text('●  Server running')
             self.status.set_css_classes(['status', 'online'])
             self.url.set_text(message)
+            self.copy.set_sensitive(True)
             self.add_event(kind, f'Web server listening on port {urlsplit(message).port}')
             self.show_qr(message)
         else:
@@ -160,6 +172,14 @@ class Dashboard(Gtk.ApplicationWindow):
         self.log.prepend(row)
         if self.rows.get_n_items() > 100:
             self.log.remove(self.log.get_last_child())
+
+    def open_folder(self, _):
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            Gio.AppInfo.launch_default_for_uri(self.folder.as_uri(), None)
+        except (OSError, GLib.Error) as exc:
+            self.add_event('error', f'Could not open downloads: {exc}')
+
 
 def activate(app):
     css = Gtk.CssProvider()
