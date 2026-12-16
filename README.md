@@ -4,6 +4,8 @@ A peer-to-peer file transfer tool built from raw TCP/UDP sockets in C++. No libr
 
 Upload files through a browser, pick a device on your network, and the server forwards them over HTTP to the receiver on the other end.
 
+See the [project roadmap](ROADMAP.md) for completed features, planned phases and verification criteria.
+
 ## Demo
 
 ![WiFi Transfer Demo](frontend/demo.gif)
