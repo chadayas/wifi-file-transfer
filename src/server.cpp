@@ -343,6 +343,7 @@ void TCPService::forward_to_device(const std::string& device_name, ParsingContex
 	auto it = shared.devices.find(device_name);
 	if (it == shared.devices.end()){
 		std::cout << "[ERROR] Device not found: " << device_name << std::endl;
+		shared.report("error", "Destination not found");
 		return;
 	}
 
@@ -350,6 +351,7 @@ void TCPService::forward_to_device(const std::string& device_name, ParsingContex
 	int sock = socket(AF_INET, SOCK_STREAM, 0);
 	if (sock < 0){
 		std::cout << "[ERROR] Failed to create forwarding socket" << std::endl;
+		shared.report("error", "Could not start forwarding");
 		return;
 	}
 
@@ -360,6 +362,7 @@ void TCPService::forward_to_device(const std::string& device_name, ParsingContex
 
 	if (connect(sock, (sockaddr*)&dest, sizeof(dest)) < 0){
 		std::cout << "[ERROR] Failed to connect to " << info.ip << ":" << info.port << std::endl;
+		shared.report("error", "Could not connect to " + info.ip);
 		close(sock);
 		return;
 	}
@@ -389,6 +392,7 @@ void TCPService::forward_to_device(const std::string& device_name, ParsingContex
 	ssize_t n = send(sock, request.data(), request.size(), 0);
 	if (n <= 0){
 		std::cout << "[ERROR] Send failed during forwarding" << std::endl;
+		shared.report("error", "Send failed to " + info.ip);
 		close(sock);
 		return;
 	}
@@ -404,7 +408,11 @@ void TCPService::forward_to_device(const std::string& device_name, ParsingContex
 
 	// read response
 	std::string response(1024, '\0');
-	recv(sock, &response[0], response.size(), 0);
+	auto bytes = recv(sock, response.data(), response.size(), 0);
+	if (bytes > 0 && (response.find("HTTP/1.1 200 ") == 0 || response.find("HTTP/1.0 200 ") == 0))
+		shared.report("sent", "Delivered to " + info.ip);
+	else
+		shared.report("error", "Delivery not confirmed by " + info.ip);
 	std::cout << "[OK] Receiver response: " << response.substr(0, response.find("\r\n")) << std::endl;
 
 	close(sock);
@@ -482,10 +490,12 @@ void TCPService::start(){
 
 	while (running){
 
-	int client_fd = accept(socket_fd, nullptr, nullptr);
+	sockaddr_in peer{};
+	socklen_t peer_size = sizeof(peer);
+	int client_fd = accept(socket_fd, reinterpret_cast<sockaddr*>(&peer), &peer_size);
 	if (client_fd < 0) continue;
 
-	std::thread([this, client_fd](){
+	std::thread([this, client_fd, peer](){
 		std::cout << "[OK] Client connected" << std::endl;
 
 		ParsingContext ctx{};
@@ -499,9 +509,12 @@ void TCPService::start(){
 		}
 
 		std::string request(buffer, 0, bytes);
+		char ip[INET_ADDRSTRLEN]{};
+		inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
 
 		if (request.find("GET /receiver") != std::string::npos){
 			std::cout << "[OK] Serving receiver.py download" << std::endl;
+			shared.report("visit", std::string(ip) + " requested receiver.py");
 			serve_receiver_script(client_fd);
 		} else if (request.find("GET /styles.css") != std::string::npos){
 			std::string css = read_file(FRONTEND_DIR + "styles.css");
@@ -514,9 +527,12 @@ void TCPService::start(){
 			send_to_client(response, client_fd);
 		} else if (request.find("GET") != std::string::npos){
 			std::cout << "[OK] Serving form page" << std::endl;
+			if (request.find("GET / ") == 0)
+				shared.report("visit", std::string(ip) + " opened the transfer page");
 			send_to_client(write_post(), client_fd);
 		} else if (request.find("POST /upload") != std::string::npos){
 			std::cout << "[OK] Handling file upload" << std::endl;
+			shared.report("upload", std::string(ip) + " started an upload");
 
 			// Tell Chrome to send the body now
 			if (request.find("Expect: 100-continue") != std::string::npos ||
@@ -555,6 +571,8 @@ void TCPService::start(){
 			if (ctx.state == ParsingState::DONE){
 				send_to_client(write_response(ctx), client_fd);
 				std::cout << "[OK] Upload complete - " << ctx.files.size() << " files" << std::endl;
+				shared.report("upload", "Upload complete: " + std::to_string(ctx.files.size()) +
+					(ctx.files.size() == 1 ? " file" : " files"));
 
 				if (!selected_device.empty()){
 					forward_to_device(selected_device, ctx);
