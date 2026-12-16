@@ -183,7 +183,7 @@ wifi_transfer/
 │   ├── success.html               Result page ({{FILE_COUNT}} template)
 │   └── styles.css                 Dark mode styling
 ├── py/
-│   ├── dashboard.py               Optional GTK4 desktop dashboard
+│   ├── dashboard.py               GTK4 desktop dashboard
 │   └── receiver.py                Standalone Python receiver script
 ├── tests/                         Test files
 └── Makefile
@@ -192,19 +192,19 @@ wifi_transfer/
 ## Build & Run
 
 ```bash
-# Optional: show a QR code in the terminal (Ubuntu/Debian)
-sudo apt install qrencode
+# Desktop dependencies and QR codes (Ubuntu/Debian)
+sudo apt install python3-gi gir1.2-gtk-4.0 qrencode
 
 # Build
 make server
 
-# Run (starts all three services)
+# Start the dashboard and all three services
 ./build/s
 ```
 
-On the same Wi-Fi, scan the terminal QR code with your phone's camera or open the printed URL. On the laptop, open `http://localhost:8080`. Select a destination device, pick files, and hit Send.
+On the same Wi-Fi, scan the QR code with your phone's camera or open the displayed URL. On the laptop, open `http://localhost:8080`. Select a destination device, pick files, and hit Send.
 
-The QR code is generated locally and contains only the address, not a pairing key. Use a trusted network. If `qrencode` is missing or output is redirected, the server still prints the URL.
+The QR code is generated locally and contains only the address, not a pairing key. Use a trusted network. If `qrencode` is missing, use the URL instead.
 
 To receive files on another device, either:
 - Run the same binary on that device, or
@@ -214,18 +214,11 @@ Files are saved to `~/Downloads/wifi_transfer/` with their original names, witho
 
 ### Desktop dashboard
 
-From the project root, run the dashboard **instead of** the terminal server:
+Live activity shows page visits, uploads, delivery results and saved files. A visit is not a persistent connection. **Open downloads folder** opens the receiver's directory in your file manager. Closing the window stops the server, so let transfers finish first.
 
-```bash
-# Ubuntu/Debian
-sudo apt install python3-gi gir1.2-gtk-4.0 qrencode
-make server
-./build/s --gui
-```
+### Terminal mode
 
-Scan the code or copy the URL to open the transfer page. Live activity shows page visits, uploads, delivery results and saved files. A visit is not a persistent connection. **Open downloads folder** opens the receiver's directory in your file manager. Closing the window stops the server, so let transfers finish first.
-
-The terminal mode (`./build/s`) does not need GTK or Python.
+Run `./build/s --headless` or `./build/s --hl` instead of `./build/s` to start the same services without a window. This mode does not require GTK or Python. It prints the URL and, in an interactive terminal with `qrencode` installed, a QR code.
 
 ## Requirements
 
