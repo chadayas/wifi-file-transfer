@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
@@ -60,6 +61,11 @@ class Dashboard(Gtk.ApplicationWindow):
         root.append(cards)
         connect = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, hexpand=False, css_classes=['card'])
         cards.append(connect)
+        connect.append(label('Scan to connect', 'title'))
+        connect.append(label('Use a phone on the same Wi-Fi.', 'muted'))
+        self.qr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER,
+                          valign=Gtk.Align.CENTER, vexpand=True, width_request=245)
+        connect.append(self.qr)
         address = Gtk.Box(spacing=8)
         self.url = label('', 'address')
         self.url.set_selectable(True)
@@ -99,6 +105,9 @@ class Dashboard(Gtk.ApplicationWindow):
         self.status.set_text('Server stopped')
         self.status.set_css_classes(['status', 'problem'])
         self.url.set_text('')
+        if self.qr.get_first_child():
+            self.qr.remove(self.qr.get_first_child())
+        self.qr.append(label('Server unavailable', 'muted'))
         self.add_event('error', reason)
 
     def on_event(self, stream, result):
@@ -117,9 +126,23 @@ class Dashboard(Gtk.ApplicationWindow):
             self.status.set_css_classes(['status', 'online'])
             self.url.set_text(message)
             self.add_event(kind, f'Web server listening on port {urlsplit(message).port}')
+            self.show_qr(message)
         else:
             self.add_event(kind, message)
         stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_event)
+
+    def show_qr(self, url):
+        if urlsplit(url).hostname == 'localhost':
+            self.qr.append(label('No LAN address found', 'muted'))
+            return
+        try:
+            png = subprocess.check_output(['qrencode', '-s', '7', '-o', '-', url])
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(png))
+            self.qr.append(Gtk.Picture(paintable=texture, can_shrink=False))
+        except FileNotFoundError:
+            self.qr.append(label('Install qrencode and restart\nto show a QR code.', 'muted'))
+        except (subprocess.CalledProcessError, GLib.Error):
+            self.qr.append(label('QR unavailable. Use the URL.', 'muted'))
 
     def add_event(self, kind, text):
         icons = {'visit': 'web-browser-symbolic', 'saved': 'folder-download-symbolic',
