@@ -4,7 +4,7 @@
 #include <cstdio>
 
 namespace {
-	bool save_upload(const std::string& dir, const std::string& name, std::string_view data){
+	bool save_upload(const std::string& dir, const std::string& name, std::string_view data, const SharedState& shared){
 		const std::filesystem::path path(name);
 		std::string target = dir + name;
 		for (size_t n = 1; ; ++n){
@@ -17,6 +17,7 @@ namespace {
 					return false;
 				}
 				std::cout << "[RECV OK] Saved " << target << " (" << data.size() << " bytes)" << std::endl;
+				shared.report("saved", "Saved " + target.substr(dir.size()));
 				return true;
 			}
 			if (errno != EEXIST) return false;
@@ -29,12 +30,6 @@ ReceiverService::~ReceiverService(){
 	stop();
 }
 
-std::string ReceiverService::save_dir(){
-	const char* env = std::getenv("HOME");
-	if (!env) env = std::getenv("USERPROFILE");
-	if (!env) return "./";
-	return std::string(env) + "/Downloads/wifi_transfer/";
-}
 
 bool ReceiverService::recv_exact(int fd, void* buf, size_t len){
 	size_t total = 0;
@@ -127,8 +122,9 @@ void ReceiverService::handle_client(int peer_fd){
 	std::string_view body(data);
 	body.remove_prefix(body_start);
 	const std::string delimiter = "\r\n" + boundary;
-	std::string dir = save_dir();
-	std::filesystem::create_directories(dir);
+	std::string dir = save_to_dir();
+	std::error_code error;
+	std::filesystem::create_directories(dir, error);
 
 	int file_count = 0;
 	size_t pos = 0;
@@ -153,7 +149,8 @@ void ReceiverService::handle_client(int peer_fd){
 		header_end += 4;
 		size_t data_end = body.find(delimiter, header_end);
 		if (data_end == std::string_view::npos) break;
-		if (!save_upload(dir, name, body.substr(header_end, data_end - header_end))){
+		if (error || !save_upload(dir, name, body.substr(header_end, data_end - header_end), shared)){
+			shared.report("error", "Could not save " + name);
 			const std::string error = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
 			send(peer_fd, error.data(), error.size(), 0);
 			close(peer_fd);
@@ -180,6 +177,7 @@ void ReceiverService::start(){
 	socket_fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (socket_fd < 0){
 		std::cout << "[RECV ERROR] Socket creation failed" << std::endl;
+		shared.report("error", "Receiver socket unavailable");
 		return;
 	}
 
@@ -191,13 +189,14 @@ void ReceiverService::start(){
 	addr.sin_port = htons(RECV_PORT);
 	addr.sin_addr.s_addr = INADDR_ANY;
 
-	if (bind(socket_fd, (sockaddr*)&addr, sizeof(addr)) < 0){
-		std::cout << "[RECV ERROR] Bind failed" << std::endl;
+	if (bind(socket_fd, (sockaddr*)&addr, sizeof(addr)) < 0 || listen(socket_fd, 5) < 0){
+		shared.report("error", "Receiver unavailable on port " + std::to_string(RECV_PORT));
+		std::cout << "[RECV ERROR] Bind or listen failed" << std::endl;
 		return;
 	}
 
-	listen(socket_fd, 5);
 	std::cout << "[RECV OK] HTTP receiver listening on port " << RECV_PORT << std::endl;
+	shared.report("receiver", "Receiver listening on port " + std::to_string(RECV_PORT));
 
 	running = true;
 	while (running){
