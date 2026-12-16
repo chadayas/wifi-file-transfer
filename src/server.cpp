@@ -8,16 +8,23 @@
 #include <cerrno>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <sys/prctl.h>
+#include <filesystem>
+#include <cstring>
 
 namespace {
+	std::string transfer_url(){
+		auto ip = get_ip();
+		if (ip.empty()) ip = "localhost";
+		return "http://" + ip + ":" + std::to_string(TCP_PORT);
+	}
+
 	void print_transfer_url(){
-		const auto ip = get_ip();
-		if (ip.empty()){
-			std::cout << "No LAN IPv4 address found. Open http://localhost:" << TCP_PORT << std::endl;
+		auto url = transfer_url();
+		if (url.find("://localhost:") != std::string::npos){
+			std::cout << "No LAN IPv4 address found. Open " << url << std::endl;
 			return;
 		}
-
-		std::string url = "http://" + ip + ":" + std::to_string(TCP_PORT);
 		std::cout << "\n" << url << std::endl;
 		if (!isatty(STDOUT_FILENO)) return;
 
@@ -453,6 +460,7 @@ void TCPService::start(){
 	socket_fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (socket_fd < 0){
 		std::cout << "[ERROR] Socket creation failed" << std::endl;
+		shared.report("failed", std::strerror(errno));
 		return;
 	}
 	std::cout << "[OK] Socket created" << std::endl;
@@ -461,15 +469,14 @@ void TCPService::start(){
 	setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
 	auto tcp_addr = make_server();
-	int bind_result = bind(socket_fd, (struct sockaddr*)&tcp_addr, sizeof(tcp_addr));
-	if (bind_result < 0){
-		std::cout << "[ERROR] Bind failed: " << bind_result << std::endl;
+	if (bind(socket_fd, (struct sockaddr*)&tcp_addr, sizeof(tcp_addr)) < 0 || listen(socket_fd, 5) < 0){
+		auto error = "Port " + std::to_string(TCP_PORT) + ": " + std::strerror(errno);
+		shared.report("failed", error);
+		std::cerr << "[ERROR] " << error << std::endl;
 		return;
 	}
-	std::cout << "[OK] Bind successful" << std::endl;
-
-	listen(socket_fd, 5);
 	std::cout << "[OK] Listening on port " << TCP_PORT << std::endl;
+	if (shared.dashboard) shared.report("ready", transfer_url());
 
 	running = true;
 
