@@ -29,6 +29,10 @@ headerbar button:hover { background: #4a5669; }
 .address { font-family: monospace; color: #f4f6fb; }
 .status { padding: 6px 12px; border-radius: 20px; background: #393f4b; }
 .online { background: #193f39; color: #82ebc5; }
+.client { padding: 9px 0; border-bottom: 1px solid #404552; }
+.client .name { font-weight: bold; }
+.client .details { font-size: 12px; color: #b8bfce; }
+.current { color: #82ebc5; }
 .problem { color: #ffb1a8; }
 .event { padding: 12px 0; border-bottom: 1px solid #404552; }
 .event image { color: #82ebc5; }
@@ -43,9 +47,32 @@ def label(text, *classes):
     return Gtk.Label(label=text, css_classes=classes, xalign=0)
 
 
+class BrowserRow(Gtk.Box):
+    def __init__(self, number, name, joined):
+        super().__init__(spacing=12, css_classes=['client'])
+        icon = 'phone-symbolic' if name.startswith(('iPhone', 'iPad', 'Android')) else 'computer-symbolic'
+        self.append(Gtk.Image(icon_name=icon, pixel_size=20))
+        self.title = f'{name}  #{number}'
+        self.joined = joined
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
+        info.append(label(self.title, 'name'))
+        self.details = label('', 'details')
+        self.details.set_wrap(True)
+        info.append(self.details)
+        self.append(info)
+        self.state = label('')
+        self.append(self.state)
+
+    def update(self, ip, last_seen, active):
+        self.active = active
+        self.state.set_text('Active' if active else 'Inactive')
+        self.state.set_css_classes(['current' if active else 'muted'])
+        self.details.set_text(f'{ip}   ·   Joined {self.joined}   ·   Last seen {last_seen}')
+
+
 class Dashboard(Gtk.ApplicationWindow):
     def __init__(self, app, binary, folder):
-        super().__init__(application=app, title='WiFi Transfer', default_width=800, default_height=510)
+        super().__init__(application=app, title='WiFi Transfer', default_width=880, default_height=640)
         self.folder = folder
         self.server = None
         self.set_titlebar(Gtk.HeaderBar(title_widget=Gtk.Label()))
@@ -80,8 +107,27 @@ class Dashboard(Gtk.ApplicationWindow):
         address.append(self.copy)
         connect.append(address)
 
-        activity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True, css_classes=['card'])
-        cards.append(activity)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, hexpand=True)
+        cards.append(right)
+        clients = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=['card'])
+        right.append(clients)
+        summary = Gtk.Box(spacing=10)
+        heading = label('Browser sessions', 'title')
+        heading.set_hexpand(True)
+        summary.append(heading)
+        self.count = label('0 active', 'current')
+        summary.append(self.count)
+        clients.append(summary)
+        self.clients = {}
+        self.client_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.empty = label('Waiting for a browser to open the transfer page…', 'muted')
+        self.empty.set_wrap(True)
+        self.client_list.append(self.empty)
+        clients.append(Gtk.ScrolledWindow(child=self.client_list, min_content_height=124,
+                                          hscrollbar_policy=Gtk.PolicyType.NEVER))
+
+        activity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, vexpand=True, css_classes=['card'])
+        right.append(activity)
         activity.append(label('Live activity', 'title'))
         self.log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.rows = self.log.observe_children()
@@ -113,6 +159,12 @@ class Dashboard(Gtk.ApplicationWindow):
     def stopped(self, reason):
         self.close_server()
         self.status.set_text('Server stopped')
+        for row in self.clients.values():
+            self.client_list.remove(row)
+        self.clients.clear()
+        self.count.set_text('0 active')
+        self.empty.set_text('No server connection')
+        self.empty.set_visible(True)
         self.status.set_css_classes(['status', 'problem'])
         self.copy.set_sensitive(False)
         self.url.set_text('')
@@ -132,7 +184,9 @@ class Dashboard(Gtk.ApplicationWindow):
         if kind == 'failed':
             self.stopped(message)
             return
-        if kind == 'ready':
+        if kind == 'client':
+            self.update_client(message)
+        elif kind == 'ready':
             self.status.set_text('●  Server running')
             self.status.set_css_classes(['status', 'online'])
             self.url.set_text(message)
@@ -142,6 +196,30 @@ class Dashboard(Gtk.ApplicationWindow):
         else:
             self.add_event(kind, message)
         stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_event)
+
+    def update_client(self, message):
+        action, number, first, last, ip, name = message.split(' ', 5)
+        if action == 'removed':
+            self.client_list.remove(self.clients.pop(number))
+        else:
+            if action == 'joined':
+                joined = time.strftime('%H:%M:%S', time.localtime(int(first)))
+                self.clients[number] = BrowserRow(number, name, joined)
+            row = self.clients[number]
+            last_seen = time.strftime('%H:%M:%S', time.localtime(int(last)))
+            row.update(ip, last_seen, action != 'inactive')
+            if action == 'seen':
+                return
+            if action != 'joined':
+                self.client_list.remove(row)
+            if row.active:
+                self.client_list.prepend(row)
+            else:
+                self.client_list.append(row)
+            self.add_event('client', f'{row.title} {action}')
+        self.empty.set_visible(not self.clients)
+        active = sum(row.active for row in self.clients.values())
+        self.count.set_text(f'{active} active')
 
     def show_qr(self, url):
         if urlsplit(url).hostname == 'localhost':
@@ -157,7 +235,7 @@ class Dashboard(Gtk.ApplicationWindow):
             self.qr.append(label('QR unavailable. Use the URL.', 'muted'))
 
     def add_event(self, kind, text):
-        icons = {'visit': 'web-browser-symbolic', 'saved': 'folder-download-symbolic',
+        icons = {'visit': 'web-browser-symbolic', 'client': 'system-users-symbolic', 'saved': 'folder-download-symbolic',
                  'upload': 'go-up-symbolic', 'sent': 'mail-send-symbolic', 'error': 'dialog-warning-symbolic'}
         row = Gtk.Box(spacing=10, css_classes=['event'])
         if kind == 'error':
