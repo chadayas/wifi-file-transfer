@@ -575,14 +575,13 @@ void TCPService::start(){
 			std::cout << "[OK] Serving receiver.py download" << std::endl;
 			shared.report("visit", std::string(ip) + " requested receiver.py");
 			serve_receiver_script(client_fd);
-		} else if (request.rfind("GET /styles.css ", 0) == 0){
-			std::string css = read_file(FRONTEND_DIR + "styles.css");
-			std::string response;
-			response += HTTP_OK;
-			response += "Content-Type: text/css\r\n";
-			response += "Content-Length: " + std::to_string(css.size()) + "\r\n";
-			response += "\r\n";
-			response += css;
+		} else if (request.rfind("GET /styles.css ", 0) == 0 || request.rfind("GET /presence.js ", 0) == 0){
+			bool script = request.rfind("GET /presence.js ", 0) == 0;
+			auto body = read_file(FRONTEND_DIR + (script ? "presence.js" : "styles.css"));
+			std::string response = HTTP_OK;
+			response += script ? "Content-Type: text/javascript\r\n" : "Content-Type: text/css\r\n";
+			response += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n";
+			response += body;
 			send_to_client(response, client_fd);
 		} else if (request.rfind("GET ", 0) == 0){
 			std::cout << "[OK] Serving form page" << std::endl;
