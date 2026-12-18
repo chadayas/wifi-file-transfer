@@ -229,5 +229,4 @@ Run `./build/s --headless` or `./build/s --hl` instead of `./build/s` to start t
 ## Requirements
 
 - Linux (uses `/proc/net/arp`, POSIX sockets, `ifaddrs.h`)
-- C++17
-- g++ with pthread support
+- C++23 with `std::ios::noreplace` support (GCC 13 or newer with pthread support)

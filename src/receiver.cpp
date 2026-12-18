@@ -1,7 +1,7 @@
 #include "inc/receiver.hpp"
 #include "inc/server.hpp"
 #include <cerrno>
-#include <cstdio>
+#include <fstream>
 
 namespace {
 	bool save_upload(const std::string& dir, const std::string& name, std::string_view data, const SharedState& shared){
@@ -9,11 +9,13 @@ namespace {
 		std::string target = dir + name;
 		for (size_t n = 1; ; ++n){
 			// Exclusive creation also prevents following an existing symlink.
-			FILE* out = std::fopen(target.c_str(), "wbx");
+			std::ofstream out(target, std::ios::binary | std::ios::noreplace);
 			if (out){
-				bool written = std::fwrite(data.data(), 1, data.size(), out) == data.size();
-				if (std::fclose(out) != 0 || !written){
-					std::remove(target.c_str());
+				out.write(data.data(), static_cast<std::streamsize>(data.size()));
+				out.close();
+				if (!out){
+					std::error_code error;
+					std::filesystem::remove(target, error);
 					return false;
 				}
 				std::cout << "[RECV OK] Saved " << target << " (" << data.size() << " bytes)" << std::endl;
