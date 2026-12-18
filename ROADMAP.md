@@ -1,6 +1,6 @@
 # WiFi Transfer roadmap
 
-**Next: Phase 2 — client management.** Phase 1 is on `main`. Keep this checklist current as features land. See [Build & Run](README.md#build--run) for setup.
+**Next: Phase 3 — transfer management.** Prioritize browser delivery from laptop to phone. Keep this checklist current as features land. See [Build & Run](README.md#build--run) for setup.
 
 **Goal:** Send files in either direction between a laptop and a phone on the same Wi-Fi. The laptop runs the C++ server. The phone uses its browser, with no native app or receiver script required on the phone.
 
@@ -16,19 +16,19 @@
 
 The dashboard uses GTK4 through Python bindings (`py/dashboard.py`). The C++ server sends events through a local pipe (`SharedState::report` in `src/inc/shared.hpp`). Keep networking independent of the GUI so both launch modes continue to work.
 
-## Phase 2 — Client management (next)
+## Phase 2 — Client management (complete)
 
-**First change:** Give each browser session an ID and track when it was last seen. A page visit is not an ongoing connection. One phone can open several HTTP connections, and a device discovered by mDNS or ARP may never visit the page.
+- [x] Send `POST /heartbeat` every 5 seconds from the upload and success pages using `frontend/presence.js`.
+- [x] Share a random session ID across tabs and refreshes using a session cookie. Track browser sessions independently of `SharedState::devices` and IP address.
+- [x] Show an active count, IP address, best-effort device/browser label, join time and last activity in the dashboard.
+- [x] Use a monotonic clock for inactivity after 15 seconds. Remove inactive records after 30 minutes without a heartbeat. Retain at most 256 sessions.
+- [x] Report joins, inactivity and returns without logging every heartbeat. A suspended browser may appear inactive even on the same Wi-Fi.
 
-- [ ] Add a browser heartbeat in `frontend/index.html` and handle `POST /heartbeat` in `src/server.cpp` before multipart upload handling.
-- [ ] Track active browser sessions separately from the discovered forwarding destinations in `SharedState::devices`. Reuse the session ID across refreshes and deduplicate repeated heartbeats.
-- [ ] Record IP address, first connection time, last activity and a best-effort device/browser label. Do not treat an IP address or browser label as identity.
-- [ ] Expire stale sessions. Start with a heartbeat every 5 seconds and a 15-second inactivity timeout. Use a monotonic clock for expiry. An iPhone may suspend background tabs, so describe missed heartbeats as inactivity rather than proof of disconnection.
-- [ ] Emit join, inactive and return events. Show the active count, client list and timestamps in the dashboard without logging every heartbeat.
+**Regression checks:** Run `g++ -std=c++17 -pthread tests/presence.cpp -o build/presence-test && ./build/presence-test` after building. Open two independent browser profiles, refresh one and check that the active count stays at two. Close all transfer tabs in one profile. Only that session should become inactive. Reopen the page in that profile before its session cookie expires and check that the same row returns. Check uploads in both launch modes.
 
-**Done when:** Two browsers appear independently. Refreshing a page or fetching CSS does not add a client. Closing or suspending one browser marks only that session inactive; returning restores it without a duplicate. Uploads still work in both launch modes.
+**Phase 3 boundary:** The browser supplies its own presence ID. Neither that ID nor the dashboard's display number authorizes a file download. Design pairing and offer authorization before using presence for delivery.
 
-## Phase 3 — Transfer management (planned)
+## Phase 3 — Transfer management (next)
 
 - [ ] Make phone-to-laptop uploads explicit: let the user save directly on the host without selecting another receiver. Preserve the existing device-forwarding option.
 - [ ] Support laptop-to-phone transfers: drag files onto the dashboard, choose a connected client and notify its open page. The phone downloads accepted files through the browser, not a listening service on iOS.

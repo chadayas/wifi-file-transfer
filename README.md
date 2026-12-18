@@ -216,7 +216,11 @@ Files are saved to `~/Downloads/wifi_transfer/` with their original names, witho
 
 ### Desktop dashboard
 
-Live activity shows page visits, uploads, delivery results and saved files. A visit is not a persistent connection. **Open downloads folder** opens the receiver's directory in your file manager. Closing the window stops the server, so let transfers finish first.
+**Browser sessions** shows the active count, estimated device and browser, IP address, join time and last heartbeat. Tabs that share a session cookie appear once. Two browser profiles can appear separately even on the same IP address. This list is separate from the upload form's network destinations.
+
+The page sends a heartbeat every 5 seconds. After 15 seconds without one, the session becomes **Inactive**. A phone may pause a background tab, so this does not necessarily mean it left Wi-Fi. Reopening the page with the same cookie restores the session for up to 30 minutes after its last heartbeat. Session IDs are not authentication.
+
+**Live activity** shows joins, inactivity, returns, page visits, uploads, delivery results and saved files. **Open downloads folder** opens the receiver's directory in your file manager. Closing the window stops the server, so let transfers finish first.
 
 ### Terminal mode
 
