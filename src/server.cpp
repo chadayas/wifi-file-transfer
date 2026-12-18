@@ -11,8 +11,39 @@
 #include <sys/prctl.h>
 #include <filesystem>
 #include <cstring>
+#include <poll.h>
+#include <strings.h>
 
 namespace {
+	std::string_view header_value(std::string_view headers, std::string_view name){
+		while (!headers.empty()){
+			auto end = headers.find("\r\n");
+			auto line = headers.substr(0, end);
+			if (line.size() > name.size() && line[name.size()] == ':' &&
+			    strncasecmp(line.data(), name.data(), name.size()) == 0){
+				line.remove_prefix(name.size() + 1);
+				auto start = line.find_first_not_of(" \t");
+				if (start == line.npos) return {};
+				return line.substr(start, line.find_last_not_of(" \t") - start + 1);
+			}
+			if (end == headers.npos) break;
+			headers.remove_prefix(end + 2);
+		}
+		return {};
+	}
+
+	void report_presence(const SharedState& shared, std::string_view action, const BrowserSessions::Client& client){
+		if (shared.dashboard){
+			// Send a public display number, never the browser's session key.
+			shared.report("client", std::string(action) + " " + std::to_string(client.number) + " " +
+				std::to_string(client.joined) + " " + std::to_string(client.last_seen) + " " +
+				client.ip + " " + client.label);
+		} else if (action != "seen" && action != "removed"){
+			std::cout << "[CLIENT] #" << client.number << " " << client.label << " ("
+			          << client.ip << ") " << action << std::endl;
+		}
+	}
+
 	std::string transfer_url(){
 		auto ip = get_ip();
 		if (ip.empty()) ip = "localhost";
@@ -303,7 +334,7 @@ std::string TCPService::write_response(ParsingContext &ctx){
 
 
 void TCPService::send_to_client(const std::string &r, int client_fd){
-	send(client_fd, r.data(), r.size(), 0);
+	send(client_fd, r.data(), r.size(), MSG_NOSIGNAL);
 }
 
 void TCPService::parse_header(ParsingContext &ctx){
@@ -487,36 +518,64 @@ void TCPService::start(){
 	if (shared.dashboard) shared.report("ready", transfer_url());
 
 	running = true;
-
+	auto report = [this](std::string_view action, const BrowserSessions::Client& client){
+		report_presence(shared, action, client);
+	};
+	using Clock = BrowserSessions::Clock;
+	auto sweep = Clock::now();
+	pollfd listener{socket_fd, POLLIN, 0};
 	while (running){
+		auto now = Clock::now();
+		if (now >= sweep){
+			sessions.expire(report, now);
+			sweep = now + std::chrono::seconds(1);
+		}
+		auto wait = std::chrono::ceil<std::chrono::milliseconds>(sweep - now);
+		int ready = poll(&listener, 1, static_cast<int>(wait.count()));
+		if (ready < 0 && errno != EINTR) break;
+		if (ready <= 0) continue;
+		if (!(listener.revents & POLLIN)) break;
 
 	sockaddr_in peer{};
 	socklen_t peer_size = sizeof(peer);
 	int client_fd = accept(socket_fd, reinterpret_cast<sockaddr*>(&peer), &peer_size);
 	if (client_fd < 0) continue;
 
-	std::thread([this, client_fd, peer](){
-		std::cout << "[OK] Client connected" << std::endl;
-
-		ParsingContext ctx{};
-		std::string selected_device;
-		std::string buffer(8196, '\0');
-		
-		int bytes = recv(client_fd, &buffer[0], buffer.size(), 0);
-		if (bytes <= 0){
-			close(client_fd);
-			return;
+	std::thread([this, client_fd, peer, report](){
+		std::string buffer(8192, '\0');
+		std::string request;
+		size_t header_end;
+		while ((header_end = request.find(CTRL_CHARACTERS)) == std::string::npos){
+			if (request.size() >= 32768){
+				send_to_client("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n", client_fd);
+				close(client_fd);
+				return;
+			}
+			auto bytes = recv(client_fd, buffer.data(), buffer.size(), 0);
+			if (bytes <= 0){
+				close(client_fd);
+				return;
+			}
+			request.append(buffer.data(), bytes);
 		}
-
-		std::string request(buffer, 0, bytes);
 		char ip[INET_ADDRSTRLEN]{};
 		inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
 
-		if (request.find("GET /receiver") != std::string::npos){
+		if (request.rfind("POST /heartbeat ", 0) == 0){
+			std::string_view headers(request.data(), header_end);
+			auto id = header_value(headers, "X-Wifi-Session");
+			if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != id.npos){
+				send_to_client("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", client_fd);
+			} else if (!sessions.heartbeat(id, ip, header_value(headers, "User-Agent"), report)){
+				send_to_client("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", client_fd);
+			} else {
+				send_to_client("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n", client_fd);
+			}
+		} else if (request.rfind("GET /receiver ", 0) == 0){
 			std::cout << "[OK] Serving receiver.py download" << std::endl;
 			shared.report("visit", std::string(ip) + " requested receiver.py");
 			serve_receiver_script(client_fd);
-		} else if (request.find("GET /styles.css") != std::string::npos){
+		} else if (request.rfind("GET /styles.css ", 0) == 0){
 			std::string css = read_file(FRONTEND_DIR + "styles.css");
 			std::string response;
 			response += HTTP_OK;
@@ -525,12 +584,14 @@ void TCPService::start(){
 			response += "\r\n";
 			response += css;
 			send_to_client(response, client_fd);
-		} else if (request.find("GET") != std::string::npos){
+		} else if (request.rfind("GET ", 0) == 0){
 			std::cout << "[OK] Serving form page" << std::endl;
 			if (request.find("GET / ") == 0)
 				shared.report("visit", std::string(ip) + " opened the transfer page");
 			send_to_client(write_post(), client_fd);
-		} else if (request.find("POST /upload") != std::string::npos){
+		} else if (request.rfind("POST /upload ", 0) == 0){
+			ParsingContext ctx{};
+			std::string selected_device;
 			std::cout << "[OK] Handling file upload" << std::endl;
 			shared.report("upload", std::string(ip) + " started an upload");
 

@@ -2,6 +2,7 @@
 #define GUARD_SERVER_H
 
 #include "shared.hpp"
+#include "presence.hpp"
 #include<iostream>
 #include<sys/socket.h>
 #include<netinet/in.h>
@@ -75,6 +76,7 @@ private:
 	bool running;
 	int socket_fd;
 	SharedState& shared;
+	BrowserSessions sessions;
 };
 
 
